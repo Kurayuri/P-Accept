@@ -47,7 +47,7 @@ TOP_TIER_FALLBACK = frozenset({"oral", "award", "spotlight"})
 MAIN_TIERS = frozenset({"main", "poster", "accept", "accepted"})
 
 # Nearest sister venues used to fill remaining Stage-2 Best Paper / Oral slots when a target venue
-# (e.g., ISCA, MICRO, ASPLOS, HPCA, OSDI, SOSP) has fewer than K native top-tier peers.
+# (e.g., ISCA, MICRO, ASPLOS, HPCA, OSDI, SOSP, NSDI, SIGCOMM) has fewer than K native top-tier peers.
 SISTER_VENUES: dict[str, tuple[str, ...]] = {
     "isca": ("MICRO", "ASPLOS", "HPCA"),
     "micro": ("ISCA", "HPCA", "ASPLOS"),
@@ -55,6 +55,8 @@ SISTER_VENUES: dict[str, tuple[str, ...]] = {
     "hpca": ("ISCA", "MICRO", "ASPLOS"),
     "osdi": ("SOSP", "ASPLOS"),
     "sosp": ("OSDI", "ASPLOS"),
+    "nsdi": ("SIGCOMM", "OSDI", "SOSP", "ASPLOS"),
+    "sigcomm": ("NSDI", "OSDI", "SOSP", "ASPLOS"),
     "iclr": ("NeurIPS", "ICML"),
     "icml": ("NeurIPS", "ICLR"),
     "neurips": ("ICLR", "ICML"),

@@ -299,9 +299,11 @@ def test_award_redaction_does_not_overmatch_normal_prose() -> None:
         "Outstanding Paper Award",
         "Best Student Paper",
         "Young Scientist Award",
+        "Community Award",
         "Best Resource Paper",
         "Best Social Impact",
         "Distinguished Artifact Award",
+        "Best Paper Runner-Up",
     ],
 )
 def test_award_names_are_blinded_and_audited(award) -> None:
@@ -562,3 +564,111 @@ def test_multiline_title_without_metadata_does_not_mask_interior_diagram_labels(
     # "Token Pruning" (2nd title line) MUST remain visible (dark ink), while "Alice Zhang" is masked white
     assert float(arr[int(306 * sy) : int(325 * sy), int(238 * sx) : int(340 * sx)].min()) < 100.0
     assert float(arr[int(341 * sy) : int(360 * sy), int(238 * sx) : int(330 * sx)].mean()) > 235.0
+
+
+@pytest.mark.parametrize(
+    ("phrase", "category"),
+    [
+        ("NSDI", "venue_acronym"),
+        ("NSDI '25", "venue_acronym"),
+        ("SIGCOMM", "venue_acronym"),
+        ("SIGCOMM '26", "venue_acronym"),
+        ("USENIX Symposium on Networked Systems Design and Implementation", "venue_banner"),
+        ("ACM SIGCOMM Conference", "venue_banner"),
+        ("ACM SIGCOMM 2026 Conference", "venue_banner"),
+        ("Special Interest Group on Data Communication", "venue_banner"),
+        ("Community Award", "award_or_decision"),
+        ("Community Award Winner", "award_or_decision"),
+        ("Best Paper Runner-Up", "award_or_decision"),
+    ],
+)
+def test_nsdi_and_sigcomm_venues_and_awards_are_blinded_and_audited(phrase: str, category: str) -> None:
+    passed, findings = audit_blinding(f"Header line: {phrase}.")
+    assert not passed, f"audit_blinding missed {phrase!r}"
+    assert any(f.startswith(f"{category}:") for f in findings), findings
+
+    raw = RawPaper(
+        paper_id="SYN-NET",
+        title="Congestion Control for Lossy Datacenter Fabrics",
+        raw_text=(
+            f"{phrase}\n"
+            "Congestion Control for Lossy Datacenter Fabrics\n\n"
+            "Abstract\n"
+            "We design a match-action TCP and RDMA transport for datacenter fabrics.\n"
+            f"1 Introduction\nThis work appeared at {phrase} and won the Community Award.\n"
+            "Our BGP routing engine sustains 400 Gbps line rate with microsecond tail latency.\n"
+        ),
+    )
+    bp = blind_paper(raw, "Paper_01", include_title=False, strict=True)
+    assert bp.audit_passed, bp.audit_findings
+    assert "NSDI" not in bp.blind_text
+    assert "SIGCOMM" not in bp.blind_text
+    assert "Community Award" not in bp.blind_text
+    assert "Networked Systems Design and Implementation" not in bp.blind_text
+    assert "Special Interest Group on Data Communication" not in bp.blind_text
+    assert "RDMA transport for datacenter fabrics" in bp.blind_text
+    assert "BGP routing engine sustains 400 Gbps" in bp.blind_text
+
+
+@pytest.mark.parametrize(
+    "banner",
+    [
+        "NSDI '26",
+        "NSDI25",
+        "USENIX NSDI 2025",
+        "SIGCOMM '25",
+        "SIGCOMM2026",
+        "ACM SIGCOMM 2026",
+        "OSDI '25",
+        "SOSP '25",
+    ],
+)
+def test_nsdi_and_sigcomm_page0_banners_stripped_from_pdf_and_title(tmp_path: Path, banner: str) -> None:
+    pdf_path = tmp_path / "net_paper.pdf"
+    doc = pymupdf.open()
+    p0 = doc.new_page(width=612, height=792)
+    # Top banner inside Page 0's y1 < 0.065*h (~51 pt) strip, larger/equal font to test title recovery.
+    p0.insert_text((72, 28), banner, fontsize=14)
+    p0.insert_text((72, 95), "Match-Action Congestion Control at Terabit Scale", fontsize=16)
+    p0.insert_text((72, 130), "Alice Zhang", fontsize=10)
+    p0.insert_text((72, 170), "Abstract", fontsize=12)
+    p0.insert_text((72, 195), "We present a programmable transport protocol for RDMA fabrics.", fontsize=10)
+    p0.insert_text((72, 240), "1 Introduction", fontsize=12)
+    p0.insert_text((72, 265), "Datacenter networks require sub-RTT congestion feedback.", fontsize=10)
+    doc.save(pdf_path)
+    doc.close()
+
+    raw = blind_pdf_file(pdf_path)
+    assert raw.title == "Match-Action Congestion Control at Terabit Scale"
+    assert banner not in raw.raw_text
+    bp = blind_paper(raw, "Paper_01", include_title=False, strict=True)
+    assert bp.audit_passed, bp.audit_findings
+    assert "sub-RTT congestion feedback" in bp.blind_text
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Amortized Variational Transdimensional Inference",
+        "OpenSDI: Spotting Diffusion-Generated Images in the Open World",
+        "Mosaic: Breaking the Optics versus Copper Trade-off with MicroLEDs",
+    ],
+)
+def test_banner_check_does_not_drop_titles_containing_acronym_substrings(tmp_path: Path, title: str) -> None:
+    pdf_path = tmp_path / "substring_title.pdf"
+    doc = pymupdf.open()
+    p0 = doc.new_page(width=612, height=792)
+    p0.insert_text((72, 28), "NSDI '26", fontsize=12)
+    p0.insert_text((72, 95), title, fontsize=16)
+    p0.insert_text((72, 130), "Alice Zhang", fontsize=10)
+    p0.insert_text((72, 170), "Abstract", fontsize=12)
+    p0.insert_text((72, 195), "We evaluate transdimensional models with microsecond latency.", fontsize=10)
+    doc.save(pdf_path)
+    doc.close()
+
+    raw = blind_pdf_file(pdf_path)
+    assert raw.title == title
+    assert "NSDI '26" not in raw.raw_text
+    bp = blind_paper(raw, "Paper_01", include_title=False, strict=True)
+    assert bp.audit_passed, bp.audit_findings
+    assert "transdimensional models with microsecond latency" in bp.blind_text

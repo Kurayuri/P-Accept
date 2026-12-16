@@ -84,7 +84,8 @@ def test_manifest_override_and_year_resolution(catalog):
     assert presets.resolve_preset("nips", ref_year=2099)["year"] == 2026
     assert presets.resolve_preset("unknown") is None
     for name in ("ICLR", "ICML", "CVPR", "ICCV", "ECCV", "ACL", "EMNLP", "AAAI", "COLM", "KDD",
-                 "ISCA", "ASPLOS", "MICRO", "HPCA", "DAC", "OSDI", "SOSP", "SIGMOD", "CHI", "CCS", "MICCAI"):
+                 "ISCA", "ASPLOS", "MICRO", "HPCA", "DAC", "OSDI", "SOSP", "NSDI", "SIGCOMM",
+                 "SIGMOD", "CHI", "CCS", "MICCAI"):
         assert presets.normalize_venue_name(name.lower()) == name
 
 
@@ -340,7 +341,8 @@ def test_arxiv_prefers_venue_then_title_then_recency_and_uses_latest_pdf(monkeyp
 
 
 @pytest.mark.parametrize(("venue", "expected"), [("ISCA", ["full.pdf"]), ("ICLR", ["full.pdf"]),
-                                                  ("MICCAI", ["full.pdf"]), ("DAC", ["short.pdf", "full.pdf"])])
+                                                  ("MICCAI", ["full.pdf"]), ("NSDI", ["full.pdf"]),
+                                                  ("SIGCOMM", ["full.pdf"]), ("DAC", ["short.pdf", "full.pdf"])])
 def test_preset_page_minimum(tmp_path, monkeypatch, venue, expected):
     monkeypatch.setattr(presets, "_read_url", lambda url, _: make_pdf(5 if "short" in url else 8))
     peers = [
@@ -438,3 +440,94 @@ def test_bundled_miccai_presets_and_venue_config(monkeypatch, tmp_path):
     assert pi25 == pytest.approx(0.298)
     assert pi26 == pytest.approx(0.265)
     assert v26 == pytest.approx(2.60) and m26 == pytest.approx(3.0)
+
+
+def test_bundled_nsdi_and_sigcomm_presets_and_venue_config(monkeypatch, tmp_path):
+    from p_accept.cli import lookup_venue_params
+
+    monkeypatch.delenv("P_ACCEPT_PRESETS_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert presets.normalize_venue_name("nsdi") == "NSDI"
+    assert presets.normalize_venue_name("sigcomm") == "SIGCOMM"
+    assert presets.min_pages_for_venue("NSDI") == 7
+    assert presets.min_pages_for_venue("SIGCOMM") == 7
+
+    assert presets.resolve_preset("NSDI", target_year=2027)["key"] == "nsdi_2026"
+    assert presets.resolve_preset("nsdi", ref_year=2026)["key"] == "nsdi_2026"
+    assert presets.resolve_preset("NSDI", ref_year=2025)["key"] == "nsdi_2025"
+
+    assert presets.resolve_preset("SIGCOMM", target_year=2027)["key"] == "sigcomm_2026"
+    assert presets.resolve_preset("sigcomm", ref_year=2026)["key"] == "sigcomm_2026"
+    assert presets.resolve_preset("SIGCOMM", ref_year=2025)["key"] == "sigcomm_2025"
+
+    for year, expected_count, expected_awards in ((2025, 83, 2), (2026, 150, 7)):
+        preset, matches = presets.search_preset_peers(
+            "congestion control datacenter network verification smartswitch",
+            "NSDI",
+            ref_year=year,
+            top_k=5,
+        )
+        assert preset is not None and preset["key"] == f"nsdi_{year}"
+        assert preset["count"] == expected_count
+        assert len(matches) == 5
+        assert matches[0]["similarity"] > 0
+        yy = str(year)[-2:]
+        assert all(
+            str(m.get("pdf_url", "")).startswith(f"https://www.usenix.org/system/files/nsdi{yy}-")
+            for m in matches
+        )
+        all_papers = presets.load_preset_papers(preset)
+        awards = [p for p in all_papers if p.get("tier") == "award"]
+        assert len(awards) == expected_awards
+        assert all(p.get("award_name") in {"Outstanding Paper", "Community Award"} for p in awards)
+
+    for year, expected_count, expected_awards, book in (
+        (2025, 74, 3, "3718958"),
+        (2026, 109, 2, "3789240"),
+    ):
+        preset, matches = presets.search_preset_peers(
+            "match-action tcp stack rdma reliability optical networking edge caching",
+            "SIGCOMM",
+            ref_year=year,
+            top_k=5,
+        )
+        assert preset is not None and preset["key"] == f"sigcomm_{year}"
+        assert preset["count"] == expected_count
+        assert len(matches) == 5
+        assert matches[0]["similarity"] > 0
+        assert all(str(m.get("doi", "")).startswith(f"10.1145/{book}.") for m in matches)
+        all_papers = presets.load_preset_papers(preset)
+        awards = [p for p in all_papers if p.get("tier") == "award"]
+        assert len(awards) == expected_awards
+        assert all(p.get("award_name") for p in awards)
+
+    for year, expected_pi in ((2024, 0.186), (2025, 0.125), (2026, 0.228), (2027, 0.228)):
+        assert lookup_venue_params("NSDI", year=year) == (pytest.approx(expected_pi), None, None)
+    for year, expected_pi in ((2024, 0.169), (2025, 0.161), (2026, 0.212), (2027, 0.212)):
+        assert lookup_venue_params("SIGCOMM", year=year) == (pytest.approx(expected_pi), None, None)
+
+
+def test_openalex_pdfs_by_doi_prefers_non_acm_before_dl_acm(monkeypatch):
+    acm_url = "https://dl.acm.org/doi/pdf/10.1145/3718958.3754350"
+    repo_url = "https://vtechworks.lib.vt.edu/bitstreams/df2f4d07/download"
+    arxiv_url = "https://arxiv.org/pdf/2501.00001"
+    work = {
+        "best_oa_location": {"pdf_url": acm_url, "is_oa": True},
+        "locations": [
+            {"pdf_url": acm_url, "is_oa": True},
+            {"pdf_url": repo_url, "is_oa": True},
+            {"pdf_url": arxiv_url, "is_oa": True},
+            {"pdf_url": "https://closed.example/paywalled.pdf", "is_oa": False},
+        ],
+    }
+    monkeypatch.setattr(presets, "_read_url", lambda url, timeout: json.dumps(work).encode())
+
+    urls = presets._openalex_pdfs_by_doi("10.1145/3718958.3754350", timeout=10)
+    assert urls == [repo_url, arxiv_url, acm_url]
+    assert presets._openalex_pdf_by_doi("10.1145/3718958.3754350", timeout=10) == repo_url
+
+    # _pdf_candidates yields institutional OA PDF before dl.acm.org (and skips arXiv here for guarded lookup).
+    monkeypatch.setattr(presets, "resolve_arxiv_pdf_by_title", lambda *a, **k: None)
+    cands = list(presets._pdf_candidates({"title": "Edge Caching", "doi": "10.1145/3718958.3754350"}, "SIGCOMM", 2025, 10))
+    assert [c["source_url"] for c in cands] == [repo_url, acm_url]

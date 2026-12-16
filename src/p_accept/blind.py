@@ -34,11 +34,14 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
         r"international\s+conference\s+on\s+learning\s+representations|"
         r"neural\s+information\s+processing\s+systems|"
         r"international\s+conference\s+on\s+machine\s+learning|"
-        r"medical\s+image\s+computing\s+and\s+computer[- ]assisted\s+intervention"
+        r"medical\s+image\s+computing\s+and\s+computer[- ]assisted\s+intervention|"
+        r"networked\s+systems\s+design\s+and\s+implementation|"
+        r"acm\s+sigcomm(?:\s+\d{4})?\s+conference|"
+        r"special\s+interest\s+group\s+on\s+data\s+communication"
         r")\b"
     ),
     "venue_acronym": re.compile(
-        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|HPCA|CVPR|ECCV|ICCV|EMNLP|OSDI|SOSP|SIGMOD|VLDB|ISSCC|ICCAD|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS|MICCAI)\b|"
+        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|HPCA|CVPR|ECCV|ICCV|EMNLP|OSDI|SOSP|NSDI|SIGCOMM|SIGMOD|VLDB|ISSCC|ICCAD|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS|MICCAI)\b|"
         # These are also everyday technical terms ("an 8-bit DAC", "the ACL table"), so they need a year: DAC '24, ACL 2023
         r"\b(?:MICRO|ACL|DAC|DATE|CHI|CCS)(?=[^\S\n]?[-–]?[^\S\n]?(?:['’][^\S\n]?\d{2}\b|(?:19|20)\d{2}\b))"
     ),
@@ -56,12 +59,13 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
     ),
     "award_or_decision": re.compile(
         r"(?i)\b(?:"
-        r"(?:best\s+paper(?:\s+award|\s+nominee|\s+finalist)?|"
+        r"(?:best\s+paper(?:\s+award|\s+nominee|\s+finalist|\s+runner[- ]up)?|"
         r"outstanding\s+paper|"
         r"best\s+student\s+paper|"
         r"best\s+resource\s+paper|"
         r"best\s+social\s+impact|"
         r"young\s+scientist\s+award|"
+        r"community\s+award|"
         r"distinguished\s+paper|"
         r"distinguished\s+artifact\s+award|"
         r"honorable\s+mention|"
@@ -89,7 +93,7 @@ _BARE_YEAR_LINE_RE = re.compile(r"^\s*(?:19|20)\d{2}\.?\s*$")
 _LINE_DROP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^\s*(?:published|under\s+review|preprint|accepted)\s+as\s+a\s+conference\s+paper.*$"),
     re.compile(r"(?i)^\s*preprint\.?\s*(?:under\s+review|work\s+in\s+progress)?\.?\s*$"),
-    re.compile(r"(?i)^\s*(?:ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|OSDI|SOSP|DAC|MICCAI)\s*[’'\-]?\s*\d{2,4}.*$"),
+    re.compile(r"(?i)^\s*(?:ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|OSDI|SOSP|NSDI|SIGCOMM|DAC|MICCAI)\s*[’'\-]?\s*\d{2,4}.*$"),
     re.compile(r"(?i)^\s*\d{4}\s+(?:IEEE|ACM)\b.*$"),
     re.compile(r"(?i)^\s*(?:(?:ACM\s+Reference\s+Format|CCS\s+Concepts)\s*:?|(?-i:Keywords|KEYWORDS)\s*(?:[:.—–-]|$)).*$"),
     re.compile(r"(?i)^.*\bACM,\s+New\s+York,\s+NY,\s+USA\b.*$"),
@@ -102,7 +106,7 @@ _LINE_DROP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^\s*arXiv\s*:\s*\d{4}\.\d{4,5}.*$"),
     re.compile(r"(?i)^\s*Manuscript\s+submitted\s+to\s+ACM.*$"),
     re.compile(r"(?i)^\s*This\s+work\s+is\s+licensed\s+under\s+a\s+Creative\s+Commons.*$"),
-    re.compile(r"(?i)^\s*(?:Best\s+Paper|Outstanding\s+Paper|Best\s+Student\s+Paper|Best\s+Resource\s+Paper|Best\s+Social\s+Impact|Young\s+Scientist\s+Award|Distinguished\s+Paper|Distinguished\s+Artifact\s+Award|Honorable\s+Mention|Artifacts?\s+(?:Evaluated|Available|Functional|Reusable)).*$"),
+    re.compile(r"(?i)^\s*(?:Best\s+Paper|Outstanding\s+Paper|Best\s+Student\s+Paper|Best\s+Resource\s+Paper|Best\s+Social\s+Impact|Young\s+Scientist\s+Award|Community\s+Award|Distinguished\s+Paper|Distinguished\s+Artifact\s+Award|Honorable\s+Mention|Artifacts?\s+(?:Evaluated|Available|Functional|Reusable)).*$"),
     re.compile(r"(?i)^.*\bsubmission\s*#?\d+.*(?:confidential|do\s+not\s+distribute).*$"),
     re.compile(r"(?i)^\s*[\*∗†‡§¶]?\s*(?:the\s+)?authors?\s+contributed\s+equally.*$"),
     _BARE_YEAR_LINE_RE,  # orphan bare year lines (e.g. "2027.")
@@ -433,7 +437,7 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
 def _looks_like_banner_or_venue(text: str) -> bool:
     return bool(
         re.search(
-            r"(?i)(?:IEEE|ACM|ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|MICCAI|Proceedings|Symposium|Conference|Preprint|arXiv|Under review|Published as)",
+            r"(?i)(?:(?<![a-z])(?:IEEE|ACM|USENIX|ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|OSDI|SOSP|NSDI|SIGCOMM|MICCAI)(?![a-z])|Proceedings|Symposium|Conference|Preprint|arXiv|Under review|Published as)",
             text,
         )
     )

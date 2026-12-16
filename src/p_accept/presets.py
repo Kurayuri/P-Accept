@@ -26,7 +26,7 @@ _VENUES = {
     for name in (
         "NeurIPS", "ICLR", "ICML", "CVPR", "ICCV", "ECCV", "ACL", "EMNLP",
         "AAAI", "COLM", "KDD", "ISCA", "ASPLOS", "MICRO", "HPCA", "DAC",
-        "OSDI", "SOSP", "SIGMOD", "CHI", "CCS", "MICCAI",
+        "OSDI", "SOSP", "SIGMOD", "CHI", "CCS", "MICCAI", "NSDI", "SIGCOMM",
     )
 }
 _FULL_LENGTH_VENUES = set(_VENUES.values()) - {"DAC"}
@@ -57,6 +57,8 @@ _VENUE_NAMES = {
     "CHI": "human factors in computing systems",
     "CCS": "computer and communications security",
     "MICCAI": "medical image computing and computer assisted intervention",
+    "NSDI": "networked systems design and implementation",
+    "SIGCOMM": "acm sigcomm conference",
 }
 _STUB = re.compile(
     r"\b(?:workshops?|findings|extended abstract|short paper|demo paper|poster abstract|tiny paper|[234] pages?)\b"
@@ -326,16 +328,33 @@ def _normalize_doi(doi: str) -> str:
     return re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi).strip()
 
 
-def _openalex_pdf_by_doi(doi: str, timeout: int) -> str | None:
+def _openalex_pdfs_by_doi(doi: str, timeout: int) -> list[str]:
     url = f"https://api.openalex.org/works/https://doi.org/{urllib.parse.quote(_normalize_doi(doi))}"
     try:
         work = json.loads(_read_url(url, timeout))
     except _HTTP_ERRORS:
-        return None
+        return []
+    other_oa: list[str] = []
+    acm_oa: list[str] = []
+    seen: set[str] = set()
     for location in [work.get("best_oa_location"), *(work.get("locations") or [])]:
-        if location and location.get("pdf_url") and location.get("is_oa", True):
-            return location["pdf_url"]
-    return None
+        if not location or not location.get("pdf_url") or not location.get("is_oa", True):
+            continue
+        pdf_url = str(location["pdf_url"])
+        if pdf_url in seen:
+            continue
+        seen.add(pdf_url)
+        host = (urllib.parse.urlsplit(pdf_url).hostname or "").casefold()
+        if host == "dl.acm.org":
+            acm_oa.append(pdf_url)
+        else:
+            other_oa.append(pdf_url)
+    return [*other_oa, *acm_oa]
+
+
+def _openalex_pdf_by_doi(doi: str, timeout: int) -> str | None:
+    urls = _openalex_pdfs_by_doi(doi, timeout)
+    return urls[0] if urls else None
 
 
 def paper_identity_keys(paper: dict) -> set[tuple[str, str]]:
@@ -417,9 +436,9 @@ def _pdf_candidates(paper: dict, venue: str, year: int, timeout: int):
     for url in _official_pdf_urls(paper.get("pdf_url") or "", paper.get("openreview_id")):
         yield {"source_url": url, "provenance": "official_proceedings"}
     if paper.get("doi"):
-        url = _openalex_pdf_by_doi(paper["doi"], timeout)
-        if url and not _is_arxiv_url(url):
-            yield {"source_url": url, "provenance": "official_proceedings"}
+        for url in _openalex_pdfs_by_doi(paper["doi"], timeout):
+            if url and not _is_arxiv_url(url):
+                yield {"source_url": url, "provenance": "official_proceedings"}
 
     resolved = resolve_arxiv_pdf_by_title(paper.get("title") or "", venue=venue, ref_year=year, timeout=min(timeout, 12))
     if resolved:

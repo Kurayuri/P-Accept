@@ -43,8 +43,11 @@ PAPER_VENUES = {
     "kdd": ("KDD", "Data Mining", (2024,)),
 }
 ARCH_VENUES = ("ISCA", "ASPLOS", "MICRO", "HPCA", "DAC")
-OPEN_VENUES = {"OSDI": "Systems", "SOSP": "Systems", "SIGMOD": "Databases",
-               "CHI": "HCI", "CCS": "Security"}
+OPEN_VENUES = {
+    "OSDI": "Systems", "SOSP": "Systems", "SIGMOD": "Databases",
+    "CHI": "HCI", "CCS": "Security",
+    "NSDI": "Networking", "SIGCOMM": "Networking",
+}
 TIERS = {
     "oral": "oral", "spotlight": "spotlight", "highlight": "spotlight",
     "poster": "poster", "accept": "main", "accepted": "main", "main": "main",
@@ -125,6 +128,42 @@ ARCH_PATTERN = re.compile(
     r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(ARCH_TERMS, key=len, reverse=True)))
     + r")(?:s|es)?(?![\w-])", re.I,
 )
+NETWORKING_EXTRA_TERMS = """
+5G|6G|adaptive bitrate|All-to-All|AllReduce|anycast|autonomous system|backscatter|
+BGP|broadband|CDN|cellular|cloud network|collective communication|congestion control|
+container|control plane|data plane|datacenter network|disaggregated|DNS|DPU|eBPF|
+edge network|Ethernet|firewall|flow control|HTTP|in-network computing|Internet|
+IPv6|IXP|KV-cache|LEO|live streaming|load balancing|loss recovery|microservice|
+mmWave|mobile network|MoE|MPQUIC|MPTCP|multicast|network function|network measurement|
+network telemetry|network verification|NFV|NIC|O-RAN|optical|overlay|P4|
+packet classification|packet processing|packet scheduling|packet spraying|photonic|
+pipeline parallelism|programmable switch|QoE|QUIC|RAN|rate control|RDMA|RoCE|
+router|routing protocol|RPC|satellite|scale-up|SDN|serverless|service mesh|sketch|
+SmartNIC|software-defined networking|TCP|telemetry|tensor parallelism|TLS|
+traffic engineering|transport protocol|UDP|video streaming|virtual switch|VPC|WAN|
+Wi-Fi|wireless|zero-copy
+""".replace("\n", "").split("|")
+NETWORKING_PATTERN = re.compile(
+    r"(?<![\w-])(?:"
+    + "|".join(map(re.escape, sorted(set(ARCH_TERMS) | set(NETWORKING_EXTRA_TERMS), key=len, reverse=True)))
+    + r")(?:s|es)?(?![\w-])", re.I,
+)
+SIGCOMM_OPENALEX_SOURCE = "S7407086014"
+SIGCOMM_PROGRAM_URLS = {
+    2025: "https://conferences.sigcomm.org/sigcomm/2025/program/papers-info/",
+    2026: "https://conferences.sigcomm.org/sigcomm/2026/program/papers/",
+}
+SIGCOMM_AWARDS = {
+    2025: {
+        "10.1145/3718958.3750510": "Best Paper",
+        "10.1145/3718958.3754350": "Best Student Paper",
+        "10.1145/3718958.3750480": "Best Student Paper Honorable Mention",
+    },
+    2026: {
+        "10.1145/3789240.3829151": "Best Paper",
+        "10.1145/3789240.3829111": "Best Paper",
+    },
+}
 
 
 def get_json(url, *, params=None):
@@ -221,7 +260,8 @@ def direct_pdf(value, *, oa=False):
     return ""
 
 
-def metadata(prefix, row, title, tier, *, area="", keywords="", urls=(), oa_urls=()):
+def metadata(prefix, row, title, tier, *, area="", keywords="", urls=(), oa_urls=(),
+             award_name="", orig_tier=""):
     urls = [clean_text(url) for url in urls if url]
     forum = forum_of(row, urls)
     arxiv = next(filter(None, map(arxiv_of, (row.get("arxiv_id"), row.get("id"), *urls))), "")
@@ -237,11 +277,15 @@ def metadata(prefix, row, title, tier, *, area="", keywords="", urls=(), oa_urls
     if not TOKEN_ID.fullmatch(source_id) or len(source_id) > 90 or PRIVATE_TEXT.search(source_id):
         source_id = hashlib.sha256(title.casefold().encode()).hexdigest()[:20]
     area = clean_text(area)
+    award_name = clean_text(award_name)
+    orig_tier = clean_text(orig_tier).casefold()
     item = {
         "id": f"{prefix}_{source_id}", "title": title, "tier": tier,
         "area": area if len(area) <= 100 and not PRIVATE_TEXT.search(area) else "",
         "keywords": keywords, "pdf_url": pdf, "arxiv_id": arxiv,
         "openreview_id": forum, "doi": doi if DOI.fullmatch(doi) else "",
+        "orig_tier": orig_tier if orig_tier in TIERS else "",
+        "award_name": award_name if len(award_name) <= 80 and not PRIVATE_TEXT.search(award_name) else "",
     }
     return {field: value for field, value in item.items() if value}
 
@@ -425,6 +469,11 @@ def openalex_source(venue):
         # The resolver's full name includes USENIX, but OpenAlex indexes the
         # source under this name. It currently has gaps in recent years.
         return _resolve_primary_openalex_source("Operating Systems Design and Implementation", headers=HEADERS)
+    if venue == "SIGCOMM":
+        # Querying "SIGCOMM" alone resolves to ACM SIGCOMM CCR (S66039016),
+        # whereas "ACM SIGCOMM Conference" resolves cleanly to S7407086014.
+        full_name, source = _resolve_primary_openalex_source("ACM SIGCOMM Conference", headers=HEADERS)
+        return full_name, source or SIGCOMM_OPENALEX_SOURCE
     return _resolve_primary_openalex_source(venue, headers=HEADERS)
 
 
@@ -446,7 +495,32 @@ def openalex_works(source, year, *, extra_filters=""):
             break
 
 
-def openalex_paper(venue, year, source, work):
+def order_oa_pdf_urls(oa_locations, *, prefer_non_acm=False):
+    """Collect deduplicated OA PDF URLs, optionally ranking non-ACM OA ahead of dl.acm.org."""
+    seen = set()
+    urls = []
+    for loc in oa_locations:
+        if loc and loc.get("is_oa") and loc.get("pdf_url"):
+            url = clean_text(loc["pdf_url"])
+            if url and url not in seen:
+                seen.add(url)
+                urls.append(url)
+    if not prefer_non_acm:
+        return urls
+
+    def _priority(url):
+        host = (urlsplit(url).hostname or "").casefold()
+        if host == "arxiv.org" or host.endswith(".arxiv.org"):
+            return 0
+        if host != "dl.acm.org":
+            return 1
+        return 2
+
+    return sorted(urls, key=_priority)
+
+
+def openalex_paper(venue, year, source, work, *, tier="main", area="", award_name="",
+                   prefer_non_acm=False):
     location = work.get("primary_location") or {}
     primary_source = location.get("source") or {}
     if primary_source.get("id") != f"https://openalex.org/{source}":
@@ -468,11 +542,181 @@ def openalex_paper(venue, year, source, work):
         return None
     labels = [tag.get("display_name", "") for tag in (work.get("keywords") or work.get("concepts") or [])]
     oa_locations = [work.get("best_oa_location"), *work.get("locations", [])]
-    oa_urls = [loc["pdf_url"] for loc in oa_locations if loc and loc.get("is_oa") and loc.get("pdf_url")]
+    oa_urls = order_oa_pdf_urls(oa_locations, prefer_non_acm=prefer_non_acm)
     row = dict(work, id=work["id"].rsplit("/", 1)[-1])
     urls = [loc.get("landing_page_url") for loc in oa_locations if loc and loc.get("is_oa")]
-    return metadata(f"{venue}{year}", row, title, "main", keywords=tags_of(labels),
-                    urls=urls, oa_urls=oa_urls)
+    return metadata(f"{venue}{year}", row, title, tier, area=area, keywords=tags_of(labels),
+                    urls=urls, oa_urls=oa_urls, award_name=award_name)
+
+
+def networking_keywords(title, abstract=""):
+    """Extract scrubbed domain keywords from title and abstract."""
+    text = PRIVATE_TEXT.sub("", f"{title} {abstract}")
+    ranked = Counter(term.lower() for term in NETWORKING_PATTERN.findall(text))
+    return tags_of([term for term, _ in ranked.most_common(10)])
+
+
+def parse_usenix_nsdi_schedule(html, year):
+    """Parse USENIX NSDI technical-sessions HTML into {path: (title, tier, award_name, abstract)}."""
+    yy = str(year)[-2:]
+    prefix = f"/conference/nsdi{yy}/presentation/"
+    articles = re.findall(
+        r'<article\b[^>]*class="[^"]*\bnode-paper\b[^"]*"[^>]*>(.*?)</article>',
+        html, flags=re.S,
+    )
+    entries = {}
+    for article in articles:
+        if 'class="usenix-schedule-media pdf"' not in article:
+            continue
+        heading = re.search(r'<h2>\s*<a href="(' + re.escape(prefix) + r'[^"]+)">(.+?)</a>', article, flags=re.S)
+        if not heading:
+            continue
+        title = title_of(re.sub(r"<[^>]+>", "", heading[2]))
+        if not title:
+            continue
+        if "Awarded Outstanding Paper!" in article:
+            tier, award_name = "award", "Outstanding Paper"
+        elif "Community Award Winner!" in article:
+            tier, award_name = "award", "Community Award"
+        elif "Awarded Best Paper!" in article:
+            tier, award_name = "award", "Best Paper"
+        else:
+            tier, award_name = "main", ""
+        desc = re.search(
+            r'class="[^"]*\bfield-name-field-paper-description\b[^"]*"[^>]*>(.*?)</div>\s*</div>\s*</div>',
+            article, flags=re.S,
+        )
+        abstract = clean_text(re.sub(r"<[^>]+>", " ", desc[1])) if desc else ""
+        entries[heading[1]] = (title, tier, award_name, abstract)
+    return entries
+
+
+def extract_usenix_final_pdf(html, year):
+    """Extract the final proceedings paper PDF URL from a USENIX NSDI presentation page."""
+    yy = str(year)[-2:]
+    base = "https://www.usenix.org"
+    pdf_re = rf'href="((?:https://www\.usenix\.org)?/system/files/nsdi{yy}-(?!errata-)[^"]*\.pdf)"'
+    section = re.search(
+        r'class="[^"]*\bfield-name-field-final-paper-pdf\b[^"]*"[^>]*>(.*?)</div>\s*</div>\s*</div>',
+        html, flags=re.S,
+    )
+    match = re.search(pdf_re, section[1], flags=re.I) if section else None
+    if not match:
+        match = re.search(pdf_re, html, flags=re.I)
+    if not match:
+        return ""
+    return f"{base}{match[1]}" if match[1].startswith("/") else match[1]
+
+
+def usenix_nsdi_year(year):
+    """Scrape official USENIX NSDI proceedings papers (including Operational Systems track)."""
+    base = "https://www.usenix.org"
+    yy = str(year)[-2:]
+    schedule_url = f"{base}/conference/nsdi{yy}/technical-sessions"
+    response = requests.get(schedule_url, headers=HEADERS, timeout=40)
+    response.raise_for_status()
+    entries = parse_usenix_nsdi_schedule(response.text, year)
+
+    def presentation(item):
+        path, (title, tier, award_name, abstract) = item
+        resp = requests.get(f"{base}{path}", headers=HEADERS, timeout=30)
+        resp.raise_for_status()
+        url = extract_usenix_final_pdf(resp.text, year)
+        if not url:
+            return None
+        keywords = networking_keywords(title, abstract)
+        return metadata(
+            f"NSDI{year}", {"id": path.rsplit("/", 1)[-1]}, title, tier,
+            keywords=keywords, urls=(url,), award_name=award_name,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        papers = list(filter(None, pool.map(presentation, entries.items())))
+    if len(papers) < 25:
+        raise ValueError(f"USENIX NSDI {year} returned only {len(papers)} proceedings papers")
+    return "NSDI", "nsdi", year, "Networking", schedule_url, papers
+
+
+def usenix_nsdi(years=(2025, 2026)):
+    return [usenix_nsdi_year(year) for year in years]
+
+
+def parse_sigcomm_2025_program(html):
+    """Extract {doi_lower: session_area} for the 74 full main-track SIGCOMM 2025 papers."""
+    accepted = {}
+    in_shorts = False
+    area = ""
+    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", html, flags=re.S | re.I):
+        sid = re.search(r'\bid=["\'](session-[^"\']+)["\']', tr, flags=re.I)
+        if sid:
+            in_shorts = sid[1].casefold() == "session-shorts"
+            txt = clean_text(re.sub(r"<[^>]+>", " ", tr))
+            area_match = re.search(r"\|\s*(.+?)\s+Session Chair:", txt)
+            area = area_match[1].strip() if area_match else ""
+        if in_shorts:
+            continue
+        for doi in re.findall(r"https?://dl\.acm\.org/doi/(10\.1145/3718958\.\d+)", tr, flags=re.I):
+            accepted[doi.casefold()] = area
+    return accepted
+
+
+def parse_sigcomm_2026_program(html):
+    """Extract {doi_lower: session_area} for the 109 main-track SIGCOMM 2026 papers."""
+    accepted = {}
+    for td in re.findall(r"<td\b[^>]*>(.*?)</td>", html, flags=re.S | re.I):
+        dois = re.findall(
+            r'<b\b[^>]*\bclass=["\']?paper-title["\']?[^>]*'
+            r'\bdata-pdf=["\']?https?://dl\.acm\.org/doi/(10\.1145/3789240\.\d+)["\']?',
+            td, flags=re.I,
+        )
+        if not dois:
+            continue
+        heading = re.search(r"<strong>(.*?)</strong>", td, flags=re.S | re.I)
+        raw_area = clean_text(re.sub(r"<[^>]+>", " ", heading[1])) if heading else ""
+        area = re.sub(r"^(?:Research|Experience)\s+Session\s+\d+:\s*", "", raw_area, flags=re.I).strip()
+        for doi in dois:
+            accepted[doi.casefold()] = area
+    return accepted
+
+
+def sigcomm_year(year, *, source=None):
+    """Build SIGCOMM main-track preset by intersecting official program DOIs with OpenAlex."""
+    program_url = SIGCOMM_PROGRAM_URLS[year]
+    response = requests.get(program_url, headers=HEADERS, timeout=40)
+    response.raise_for_status()
+    response.encoding = "utf-8"
+    if year == 2025:
+        allowed = parse_sigcomm_2025_program(response.text)
+    elif year == 2026:
+        allowed = parse_sigcomm_2026_program(response.text)
+    else:
+        raise ValueError(f"Unsupported SIGCOMM year: {year}")
+    if not source:
+        _, source = openalex_source("SIGCOMM")
+    awards = SIGCOMM_AWARDS.get(year, {})
+    papers = []
+    for work in openalex_works(source, year):
+        doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", clean_text(work.get("doi")), flags=re.I).casefold()
+        if doi not in allowed:
+            continue
+        award_name = awards.get(doi, "")
+        paper = openalex_paper(
+            "SIGCOMM", year, source, work,
+            tier="award" if award_name else "main",
+            area=allowed[doi],
+            award_name=award_name,
+            prefer_non_acm=True,
+        )
+        if paper:
+            papers.append(paper)
+    if len(papers) < 25:
+        raise ValueError(f"SIGCOMM {year} has only {len(papers)} matching OpenAlex main-track papers")
+    return "SIGCOMM", "sigcomm", year, "Networking", f"https://openalex.org/{source}; {program_url}", papers
+
+
+def sigcomm_research(years=(2025, 2026)):
+    _, source = openalex_source("SIGCOMM")
+    return [sigcomm_year(year, source=source) for year in years]
 
 
 def usenix_osdi():
@@ -504,7 +748,8 @@ def usenix_osdi():
         url = f"{base}{pdf[1]}" if pdf[1].startswith("/") else pdf[1]
         keywords = tags_of(ARCH_PATTERN.findall(title))
         return metadata("OSDI2025", {"id": path.rsplit("/", 1)[-1]}, title, tier,
-                        keywords=keywords, urls=(url,))
+                        keywords=keywords, urls=(url,),
+                        award_name="Best Paper" if tier == "award" else "")
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         papers = list(filter(None, pool.map(presentation, links.items())))
@@ -531,6 +776,15 @@ def openalex(venue, domain):
         return usenix_osdi()
     print(f"Skip {venue} (no OpenAlex primary-source year with at least 25 papers)")
     return None
+
+
+def openalex_presets(venue, domain):
+    if venue == "NSDI":
+        return usenix_nsdi()
+    if venue == "SIGCOMM":
+        return sigcomm_research()
+    result = openalex(venue, domain)
+    return [result] if result else []
 
 
 def sigmod_research():
@@ -632,14 +886,33 @@ def main():
         "P_ACCEPT_ARCH_LIB", Path.home() / "Desktop/AI-library")))
     parser.add_argument("--paperlist-cache", type=Path, default=os.environ.get("P_ACCEPT_PAPERLIST_CACHE"),
                         help="Optional directory of previously downloaded official PaperCopilot JSON files")
+    parser.add_argument("--venues", nargs="*", default=None,
+                        help="Optional list of venue names to rebuild (preserves untouched existing presets)")
     args = parser.parse_args()
-    paperlist_jobs = [(directory, year) for directory, (_, _, years) in PAPER_VENUES.items() for year in years]
+    selected = {v.strip().casefold() for v in args.venues} if args.venues else None
+    paperlist_jobs = [
+        (directory, year)
+        for directory, (venue, _, years) in PAPER_VENUES.items()
+        if selected is None or venue.casefold() in selected or directory.casefold() in selected
+        for year in years
+    ]
+    open_jobs = [
+        (venue, domain)
+        for venue, domain in OPEN_VENUES.items()
+        if selected is None or venue.casefold() in selected
+    ]
+    run_arch = selected is None or any(v.casefold() in selected for v in ARCH_VENUES)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        public = [pool.submit(paper_copilot, directory, year, args.paperlist_cache)
-                  for directory, year in paperlist_jobs]
-        public.extend(pool.submit(openalex, venue, domain) for venue, domain in OPEN_VENUES.items())
-        presets = list(architecture(args.architecture_library))
-        presets.extend(result for job in public if (result := job.result()))
+        paper_futures = [pool.submit(paper_copilot, directory, year, args.paperlist_cache)
+                         for directory, year in paperlist_jobs]
+        open_futures = [pool.submit(openalex_presets, venue, domain) for venue, domain in open_jobs]
+        presets = [
+            item for item in (architecture(args.architecture_library) if run_arch else ())
+            if selected is None or item[0].casefold() in selected
+        ]
+        presets.extend(result for job in paper_futures if (result := job.result()))
+        for job in open_futures:
+            presets.extend(job.result())
     write_catalog(presets)
 
 

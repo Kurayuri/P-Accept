@@ -252,8 +252,97 @@ def test_micro2026_and_isca2026_best_paper_nominee_stage2(monkeypatch: pytest.Mo
         tiers = [str(r.label) for r in audit.valid_refs]
         assert tiers.count("award") == 10, f"{venue} expected 10 Best/Nominee peers (incl. sister venues), got {tiers.count('award')}"
         src_venues = {str(r.metadata.get("source_venue") or "") for r in audit.valid_refs}
-        assert venue in src_venues and len(src_venues) >= 2
+        assert src_venues and venue in src_venues and len(src_venues) >= 2
         assert all(r.metadata.get("award_name") for r in audit.valid_refs)
+
+
+def test_nsdi_and_sigcomm_award_and_sister_stage2(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """NSDI and SIGCOMM have no Oral/Spotlight tier: Stage 2 expands awards across 2 years + sister venues."""
+    from p_accept import oral as oral_mod
+    from p_accept.presets import _PEER_SIDECAR
+
+    cand = RawPaper(
+        paper_id="cand_net",
+        title="Programmable Congestion Control and Verification for Datacenter Fabrics",
+        abstract="We design a match-action TCP stack, RDMA transport, and verification engine for datacenter networks.",
+        raw_text="Programmable Congestion Control and Verification for Datacenter Fabrics.",
+    )
+
+    def _fake_download(preset, matches, k, cache_dir, **kwargs):
+        cache_dir = Path(cache_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        prov_path = cache_dir / _PEER_SIDECAR
+        prov = json.loads(prov_path.read_text(encoding="utf-8")) if prov_path.exists() else {}
+        paths = []
+        for idx, m in enumerate(matches[:k]):
+            safe_id = str(m.get("id") or f"{preset['year']}_{m['tier']}_{idx:02d}").replace("/", "_")
+            fname = f"ref_{safe_id}.pdf"
+            p = cache_dir / fname
+            p.write_bytes(f"%PDF-1.4\n%stub {fname} {m['title']}\n".encode("utf-8"))
+            paths.append(p)
+            prov[fname] = {
+                "paper_id": m.get("id", fname),
+                "title": m["title"],
+                "tier": m["tier"],
+                "award_name": m.get("award_name", ""),
+                "venue": preset["venue"],
+                "year": preset["year"],
+                "source_type": "official_pdf",
+            }
+        prov_path.write_text(json.dumps(prov), encoding="utf-8")
+        return {"pdf_paths": paths, "downloaded": len(paths)}
+
+    def _fake_blind(path: Path, venue: str = "", label: str = "main", **kwargs):
+        prov = json.loads((path.parent / _PEER_SIDECAR).read_text(encoding="utf-8"))
+        meta = prov[path.name]
+        title = meta["title"]
+        return RawPaper(
+            paper_id=path.stem,
+            title=title,
+            abstract=f"{title}: datacenter networks, congestion control, TCP, RDMA, and network verification.",
+            raw_text=(f"{title}. Datacenter networks, congestion control, TCP, RDMA, and network verification. " * 20),
+            metadata={"page_count": 14},
+            source_path=str(path),
+            label=label,
+        )
+
+    monkeypatch.setattr(oral_mod, "download_preset_peers", _fake_download)
+    monkeypatch.setattr(oral_mod, "is_valid_pdf", lambda b, min_pages=1: True)
+    monkeypatch.setattr(oral_mod, "blind_pdf_file", _fake_blind)
+
+    for venue, year, expected_min_native, expected_sisters in (
+        ("NSDI", 2026, 9, {"SIGCOMM"}),
+        ("NSDI", 2025, 2, {"SIGCOMM", "OSDI", "ASPLOS"}),
+        ("SIGCOMM", 2026, 5, {"NSDI"}),
+        ("SIGCOMM", 2025, 3, {"NSDI", "OSDI", "ASPLOS"}),
+    ):
+        audit, cohort_tier = oral_mod.oral_references(
+            cand,
+            [],
+            venue=venue,
+            year=year,
+            directory=tmp_path / f"{venue.lower()}_{year}_stage2",
+            fetch=True,
+            k=10,
+            award_quota=3,
+        )
+        assert cohort_tier == "award"
+        assert len(audit.valid_refs) == 10
+        assert all(r.label == "award" for r in audit.valid_refs)
+        assert all(r.metadata.get("award_name") for r in audit.valid_refs)
+        src_venues = {str(r.metadata.get("source_venue") or "") for r in audit.valid_refs}
+        native_count = sum(1 for r in audit.valid_refs if r.metadata.get("source_venue") == venue)
+        assert native_count >= expected_min_native
+        assert expected_sisters <= src_venues
+
+    # NSDI 2026 pool must contain both Outstanding Paper and Community Award winners.
+    nsdi_audit, _ = oral_mod.oral_references(
+        cand, [], venue="NSDI", year=2026, directory=tmp_path / "nsdi_awards_check", fetch=True, k=10, award_quota=3
+    )
+    nsdi_award_names = {
+        r.metadata.get("award_name") for r in nsdi_audit.valid_refs if r.metadata.get("source_venue") == "NSDI"
+    }
+    assert {"Outstanding Paper", "Community Award"} <= nsdi_award_names
 
 
 def test_number_line_and_stage2_pdf_en_zh(tmp_path: Path) -> None:

@@ -186,3 +186,21 @@ venues:
     default_accept_rate: 0.240
     by_year:
       2025: {accept_rate: 0.240, note: "Official ICCV 2025 main program welcome message (2701/11239 valid submissions)"}
+  NSDI:
+    full_name: "USENIX Symposium on Networked Systems Design and Implementation"
+    domain: "networking"
+    open_review: false
+    default_accept_rate: 0.228
+    by_year:
+      2024: {accept_rate: 0.186, note: "Official NSDI 2024 PC chairs' message (112/601 submissions across Spring and Fall)"}
+      2025: {accept_rate: 0.125, note: "Official NSDI 2025 PC chairs' message (83/666 total; 14.7% of 565 in-scope submissions)"}
+      2026: {accept_rate: 0.228, note: "Official NSDI 2026 PC chairs' message (150/659 submissions across Spring and Fall, 3 tracks)"}
+  SIGCOMM:
+    full_name: "ACM SIGCOMM Conference"
+    domain: "networking"
+    open_review: false
+    default_accept_rate: 0.212
+    by_year:
+      2024: {accept_rate: 0.169, note: "Official SIGCOMM 2024 HotCRP acceptance summary (62/366 submissions)"}
+      2025: {accept_rate: 0.161, note: "Official SIGCOMM 2025 program & SIGCOMM 2026 PC chairs' slides (74/461 full papers)"}
+      2026: {accept_rate: 0.212, note: "Official SIGCOMM 2026 PC chairs' opening slides (109/513: 85/445 Research, 24/68 Experience)"}
